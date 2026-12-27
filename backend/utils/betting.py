@@ -41,3 +41,19 @@ def vig_free_prob(home_odds: float, draw_odds: float, away_odds: float) -> tuple
     if total <= 0:
         return (1/3, 1/3, 1/3)
     return tuple(p / total for p in raw)
+
+
+def clv_pct(entry_odds: float, bet_on: str,
+            closing_home: float, closing_draw: float, closing_away: float) -> float | None:
+    """
+    Closing line value of a 1X2 bet, in percent: entry_odds x fair closing prob - 1,
+    where the fair closing prob is the vig-free closing probability of the backed
+    outcome. +3.0 means the price taken beat the closing line by 3%.
+    Returns None when the closing market is incomplete.
+    """
+    if not entry_odds or entry_odds <= 1 or bet_on not in ("H", "D", "A"):
+        return None
+    if not all(o and o > 1 for o in (closing_home, closing_draw, closing_away)):
+        return None
+    p = vig_free_prob(closing_home, closing_draw, closing_away)[("H", "D", "A").index(bet_on)]
+    return round((entry_odds * p - 1.0) * 100, 2)

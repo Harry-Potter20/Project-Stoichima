@@ -99,6 +99,7 @@ def _run_db_migrations():
         _add("bet_log", "closing_draw_odds",  "REAL")
         _add("bet_log", "closing_away_odds",  "REAL")
         _add("bet_log", "clv_pct",        "REAL")
+        _add("bet_log", "closing_captured_at", "DATETIME")
         _add("bet_log", "source",         "TEXT DEFAULT 'auto'")
         _add("bet_log", "notes",          "TEXT")
         _add("bet_log", "tags",           "TEXT")

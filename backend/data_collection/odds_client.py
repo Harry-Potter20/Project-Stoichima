@@ -311,7 +311,10 @@ def fetch_closing_odds_for_upcoming(competition_id: str, within_minutes: int = 9
         from app.models import BetLog
         open_bets = db.query(BetLog).filter(BetLog.actual_result.is_(None),
                                              BetLog.competition == competition_id).all()
-        bet_map = {(b.home_team.lower(), b.away_team.lower()): b for b in open_bets}
+        from utils.betting import clv_pct as _clv
+        bet_map: dict[tuple[str, str], list] = {}
+        for b in open_bets:
+            bet_map.setdefault((_norm(b.home_team), _norm(b.away_team)), []).append(b)
 
         for event in events:
             try:
@@ -328,12 +331,15 @@ def fetch_closing_odds_for_upcoming(competition_id: str, within_minutes: int = 9
             if not (h_odds and d_odds and a_odds):
                 continue
 
-            key = (event.get("home_team", "").lower(), event.get("away_team", "").lower())
-            bet = bet_map.get(key)
-            if bet and not bet.closing_home_odds:
+            key = (_norm(event.get("home_team", "")), _norm(event.get("away_team", "")))
+            for bet in bet_map.get(key, []):
+                # Overwrite on every pass inside the window: the job runs every
+                # 30 min, so the last capture before kickoff is the closing line.
                 bet.closing_home_odds = h_odds
                 bet.closing_draw_odds = d_odds
                 bet.closing_away_odds = a_odds
+                bet.closing_captured_at = now
+                bet.clv_pct = _clv(bet.decimal_odds, bet.bet_on, h_odds, d_odds, a_odds)
                 updated += 1
 
         if updated:
