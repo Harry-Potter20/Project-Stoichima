@@ -71,13 +71,21 @@ WC_2026_TEAMS_DEFAULT = [
 ]
 
 
+class QuotaExhausted(Exception):
+    """Raised when API-Football reports the daily request limit is spent."""
+
+
 def _fetch_squad(team_id: int, key: str) -> list[dict]:
     url = f"{BASE_URL}/players/squads?team={team_id}"
     r = requests.get(url, headers={"x-apisports-key": key}, timeout=15)
     r.raise_for_status()
     d = r.json()
     if d.get("errors"):
-        log.warning("squad team=%s errors: %s", team_id, d["errors"])
+        errs = d["errors"]
+        # Stop the whole run instead of hammering 50 more doomed requests.
+        if "request limit" in str(errs).lower() or "requests" in (errs or {}):
+            raise QuotaExhausted(str(errs))
+        log.warning("squad team=%s errors: %s", team_id, errs)
         return []
     return d.get("response", [])
 
@@ -145,6 +153,9 @@ def run(nations: list[str]) -> dict:
         try:
             n = fetch_squad_for_nation(nation)
             totals[nation] = n if n is not None else 0
+        except QuotaExhausted as e:
+            log.warning("squad fetch aborted — API-Football daily quota spent: %s", e)
+            break
         except Exception as e:
             log.warning("squad fetch failed for %s: %s", nation, e)
             totals[nation] = 0

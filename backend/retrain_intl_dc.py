@@ -52,6 +52,28 @@ def _upcoming_wc(db, limit=10):
     ).order_by(Match.match_date).limit(limit).all()
 
 
+def refit_and_save() -> int:
+    """
+    Refit the Elo-seeded international DC from current DB state and overwrite the
+    live artifact (backing up first). Returns the team count. Called by the daily
+    squad-refresh scheduler job after squads/ratings are updated.
+    """
+    db = SessionLocal()
+    try:
+        intl_df = _build_intl_df(db)
+        priors = _elo_priors(db)
+    finally:
+        db.close()
+    if len(intl_df) < 100:
+        return 0
+    model = GoalsDistributionModel()
+    model.fit(intl_df, elo_priors=priors)
+    if os.path.exists(ARTIFACT):
+        shutil.copy2(ARTIFACT, f"{ARTIFACT}.bak-{datetime.now():%Y%m%d%H%M%S}")
+    model.save(ARTIFACT)
+    return len(model.teams)
+
+
 def main():
     db = SessionLocal()
     try:

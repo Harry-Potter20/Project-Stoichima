@@ -909,6 +909,47 @@ def _format_full_markets(p: dict) -> str:
     return "\n".join(lines)
 
 
+def _refresh_squads_and_repool():
+    """
+    Daily, right after the API-Football quota resets (00:30 UTC) and BEFORE the
+    live-match poller burns through the day's requests: pull current WC squads,
+    re-pool club strength into international ratings, refit the Elo-seeded DC, and
+    reload it into the live predictor. Fills in rating coverage automatically so
+    favourites-vs-minnows stay sharp without manual reruns.
+    """
+    try:
+        from app.config import get_settings
+        s = get_settings()
+        if not s.api_football_key:
+            log.info("Scheduler: squad refresh skipped — no API_FOOTBALL_KEY")
+            return {"status": "skipped_no_key"}
+
+        from data_collection.squad_fetcher import run as fetch_squads, WC_2026_TEAMS_DEFAULT
+        from data_collection import player_pool_elo
+        import retrain_intl_dc
+
+        fetched = fetch_squads(WC_2026_TEAMS_DEFAULT)
+        new_players = sum(v for v in fetched.values() if v)
+
+        pooled = player_pool_elo.run()
+        teams = retrain_intl_dc.refit_and_save()
+
+        # Hot-reload just the DC artifacts into the running predictor (a full
+        # load() would re-init the BiLSTM and crash on torch thread config) and
+        # bust the prediction cache so the next request uses fresh ratings.
+        from prediction.predictor import get_predictor
+        get_predictor().reload_distribution_models()
+        import prediction.cache as pred_cache
+        pred_cache.invalidate()
+
+        log.info("Scheduler: squad refresh done — %d new players, %d nations pooled, "
+                 "DC refit on %d teams", new_players, pooled, teams)
+        return {"new_players": new_players, "nations_pooled": pooled, "dc_teams": teams}
+    except Exception as e:
+        log.error("Scheduler: squad refresh failed: %s", e)
+        return {"status": "error", "detail": str(e)}
+
+
 def _send_daily_market_digest(hours: int = 24):
     """
     Morning Telegram digest of today's fixtures with FULL prediction markets
@@ -1320,6 +1361,17 @@ def create_scheduler() -> AsyncIOScheduler:
         trigger=CronTrigger(hour=8, minute=15),
         id="daily_market_digest",
         name="Daily full-market Telegram digest",
+        replace_existing=True,
+        misfire_grace_time=3600,
+    )
+
+    # Daily squad refresh + rating re-pool — runs at 00:30 UTC, just after the
+    # API-Football quota resets and before the live poller spends it.
+    scheduler.add_job(
+        _refresh_squads_and_repool,
+        trigger=CronTrigger(hour=0, minute=30),
+        id="squad_refresh_repool",
+        name="Daily squad fetch + rating re-pool + DC refit",
         replace_existing=True,
         misfire_grace_time=3600,
     )

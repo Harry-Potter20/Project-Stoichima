@@ -193,6 +193,21 @@ class Predictor:
         self.xg_model:           XGModel | None               = None
         self._loaded = False
 
+    def reload_distribution_models(self) -> bool:
+        """
+        Hot-reload only the Dixon-Coles artifacts (club + international) from disk.
+        Used after a live refit so the running predictor picks up new ratings
+        WITHOUT re-initialising the BiLSTM — torch can't reset its thread config
+        once the process has started, so a full load() would crash mid-run.
+        """
+        club = os.path.join(MODEL_DIR, "goals_distribution.pkl")
+        intl = os.path.join(MODEL_DIR, "goals_distribution_intl.pkl")
+        if os.path.exists(club):
+            self.dist_model = GoalsDistributionModel.load(club)
+        if os.path.exists(intl):
+            self.dist_model_intl = GoalsDistributionModel.load(intl)
+        return True
+
     def load(self) -> None:
         """Load all available saved models. Missing models are silently skipped."""
         def _path(name: str) -> str:
@@ -385,6 +400,20 @@ class Predictor:
         except Exception:
             _blend_w, _draw_floor = 0.0, 0.40
 
+        # Teams that have an international Elo rating — when both sides are rated
+        # we skip the low-data uniform shrink (the Elo-seeded DC already handles
+        # the thin-data side via its prior, so hedging to uniform only re-mushes).
+        _rated_teams: set[str] = set()
+        if db is not None:
+            try:
+                from app.models import EloRating
+                _rated_teams = {
+                    t for (t,) in db.query(EloRating.team)
+                    .filter(EloRating.competition.is_(None)).all()
+                }
+            except Exception:
+                _rated_teams = set()
+
         results = []
         for i, (_, row) in enumerate(upcoming_feat.iterrows()):
             home = row["home_team"]
@@ -452,9 +481,11 @@ class Predictor:
                             # 1. FRIENDLY matches are inherently noisy (rotated squads,
                             #    low stakes). Pull probabilities toward 33/33/33 to
                             #    reduce overconfidence — gives proper credit when wrong.
-                            # 2. Low-data fallback: when either team has < 5 matches in
-                            #    the DC fit, ramp shrinkage up sharply since their
-                            #    attack/defense params are barely informed.
+                            # 2. Low-data fallback: ONLY when a team has few DC matches
+                            #    AND no Elo rating. With an Elo prior the DC estimate is
+                            #    already the team's rating-implied strength, so hedging to
+                            #    uniform would just re-mush a correct favourite (this is
+                            #    what made Spain come out 0.50 vs Cape Verde).
                             shrink = 0.0
                             if competition == "FRIENDLY":
                                 shrink += 0.30
@@ -463,9 +494,11 @@ class Predictor:
                                 home_n = counts.get(home, 0)
                                 away_n = counts.get(away, 0)
                                 low_n  = min(home_n, away_n)
-                                if low_n < 5:
-                                    # Additional shrinkage: full 50% if one team has zero data,
-                                    # tapering to zero at >= 5 matches.
+                                both_rated = home in _rated_teams and away in _rated_teams
+                                if low_n < 5 and not both_rated:
+                                    # Full 50% if one team has zero data, tapering to zero
+                                    # at >= 5 matches. Skipped entirely once both teams have
+                                    # a rating to anchor the low-data side.
                                     shrink += 0.50 * (1.0 - low_n / 5.0)
                                 shrink = min(shrink, 0.85)   # cap so we never go fully uniform
                             except Exception:
