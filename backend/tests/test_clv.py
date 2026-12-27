@@ -19,3 +19,13 @@ def test_clv_removes_vig():
 def test_clv_none_on_incomplete_market():
     assert clv_pct(2.0, "D", 2.0, None, 4.0) is None
     assert clv_pct(2.0, "X", 2.0, 4.0, 4.0) is None
+
+
+def test_odds_age_hours():
+    from datetime import datetime
+    from data_collection.odds_client import odds_age_hours
+    now = datetime(2026, 6, 13, 19, 0)
+    assert odds_age_hours("2026-06-13T13:00:00", now) == 6.0
+    assert odds_age_hours(datetime(2026, 5, 29, 13, 2), now) > 300   # the stale WC snapshot
+    assert odds_age_hours(None, now) is None
+    assert odds_age_hours("not a date", now) is None

@@ -7,6 +7,7 @@ from datetime import datetime
 from prediction.predictor import get_predictor
 import prediction.cache as pred_cache
 from utils.betting import kelly_fraction_stake
+from data_collection.odds_client import odds_age_hours
 
 
 def _prediction_ttl(upcoming_matches) -> int:
@@ -272,6 +273,13 @@ def _auto_log_bets(predictions: list[dict], competition_id: str, db: Session):
         if not decimal_odds or decimal_odds <= 1:
             continue
 
+        # Staleness guard — an "edge" against an old price is not an edge. Skip when
+        # the snapshot age is unknown or older than max_odds_age_hours. (The 46 WC bets
+        # logged before this guard were priced from a snapshot 1.3-17.5 days old.)
+        age_h = odds_age_hours(odds_map.get("fetched_at"))
+        if age_h is None or age_h > s.max_odds_age_hours:
+            continue
+
         # Longshot guard — sharp markets rarely misprice this hard. Skip odds above cap.
         if decimal_odds > MAX_DECIMAL_ODDS:
             continue
@@ -319,6 +327,7 @@ def _auto_log_bets(predictions: list[dict], competition_id: str, db: Session):
             decimal_odds = round(decimal_odds, 3),
             kelly_pct    = kelly_stake,
             bookmaker    = odds_map.get("bookmaker"),
+            odds_fetched_at = datetime.fromisoformat(odds_map["fetched_at"]).replace(tzinfo=None),
         ))
 
         # Alert for high-confidence bets

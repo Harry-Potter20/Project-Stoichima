@@ -90,6 +90,7 @@ def _log_inplay_bet(db, state: LiveMatchState, side: str, odds: float, model_pro
         kelly_pct    = kelly,
         bookmaker    = "live",
         tags         = "inplay",
+        odds_fetched_at = datetime.utcnow(),
     ))
 
 

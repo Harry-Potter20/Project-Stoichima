@@ -288,6 +288,7 @@ class BetLog(Base):
     decimal_odds     = Column(Float, nullable=False)
     kelly_pct        = Column(Float, nullable=False)    # fractional Kelly stake %
     bookmaker        = Column(String, nullable=True)
+    odds_fetched_at  = Column(DateTime, nullable=True)  # when the entry price was fetched (staleness audit)
 
     # Resolution
     actual_result    = Column(String, nullable=True)    # H / D / A — filled when FINISHED

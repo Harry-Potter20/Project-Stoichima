@@ -347,6 +347,18 @@ def fetch_closing_odds_for_upcoming(competition_id: str, within_minutes: int = 9
     return updated
 
 
+def odds_age_hours(fetched_at, now: datetime | None = None) -> float | None:
+    """Hours since an odds snapshot was fetched (ISO string or datetime, UTC). None if unknown."""
+    if not fetched_at:
+        return None
+    try:
+        t = datetime.fromisoformat(fetched_at) if isinstance(fetched_at, str) else fetched_at
+    except ValueError:
+        return None
+    t = t.replace(tzinfo=None)
+    return round(((now or datetime.utcnow()) - t).total_seconds() / 3600, 2)
+
+
 def get_odds_map(competition_id: str) -> dict[tuple[str, str], dict]:
     """
     Return {(home_team_norm, away_team_norm): {odds + implied}} from the DB snapshot.
@@ -411,6 +423,7 @@ def attach_odds(predictions: list[dict], competition_id: str) -> None:
                 "away": snap["away_odds"],
                 "bookmaker": snap["bookmaker"],
                 "fetched_at": snap["fetched_at"],
+                "age_hours": odds_age_hours(snap["fetched_at"]),
             }
 
             outcome = pred.get("outcome", pred)  # tournament route nests under "outcome"
