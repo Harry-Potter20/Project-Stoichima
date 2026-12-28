@@ -40,6 +40,7 @@ from api.routes.live import router as live_router
 from api.routes.player_props import router as player_props_router
 from api.routes.bet_builder_v2 import router as parlay_v2_router
 from api.routes.scoring import router as scoring_router
+from api.routes.feasibility import router as feasibility_router
 from fastapi.middleware.cors import CORSMiddleware
 from scheduler import create_scheduler
 
@@ -98,6 +99,8 @@ def _run_db_migrations():
         _add("bet_log", "closing_draw_odds",  "REAL")
         _add("bet_log", "closing_away_odds",  "REAL")
         _add("bet_log", "clv_pct",        "REAL")
+        _add("bet_log", "closing_captured_at", "DATETIME")
+        _add("bet_log", "odds_fetched_at",     "DATETIME")
         _add("bet_log", "source",         "TEXT DEFAULT 'auto'")
         _add("bet_log", "notes",          "TEXT")
         _add("bet_log", "tags",           "TEXT")
@@ -210,6 +213,7 @@ app.include_router(live_router,        prefix="/api/v1", tags=["live"])
 app.include_router(player_props_router, prefix="/api/v1", tags=["player_props"])
 app.include_router(parlay_v2_router,    prefix="/api/v1", tags=["parlay_v2"])
 app.include_router(scoring_router,      prefix="/api/v1", tags=["scoring"])
+app.include_router(feasibility_router,  prefix="/api/v1", tags=["feasibility"])
 
 @app.get("/")
 def root():
@@ -282,6 +286,17 @@ def manual_market_digest(hours: int = 24):
     """
     from scheduler import _send_daily_market_digest
     return _send_daily_market_digest(hours=hours)
+
+
+@admin.post("/refresh-squads")
+def manual_refresh_squads():
+    """
+    Fetch WC squads, re-pool club-strength ratings, refit the intl DC and reload
+    it. Same job the scheduler runs daily at 00:30 UTC — fails gracefully if the
+    API-Football quota is spent.
+    """
+    from scheduler import _refresh_squads_and_repool
+    return _refresh_squads_and_repool()
 
 
 @admin.post("/wc-preview")

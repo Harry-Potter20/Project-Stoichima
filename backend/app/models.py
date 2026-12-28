@@ -288,6 +288,7 @@ class BetLog(Base):
     decimal_odds     = Column(Float, nullable=False)
     kelly_pct        = Column(Float, nullable=False)    # fractional Kelly stake %
     bookmaker        = Column(String, nullable=True)
+    odds_fetched_at  = Column(DateTime, nullable=True)  # when the entry price was fetched (staleness audit)
 
     # Resolution
     actual_result    = Column(String, nullable=True)    # H / D / A — filled when FINISHED
@@ -295,11 +296,14 @@ class BetLog(Base):
     profit_loss_units = Column(Float, nullable=True)    # +/- in units (1 unit = 1% of bankroll)
     resolved_at      = Column(DateTime, nullable=True)
 
-    # Closing line odds — captured at settlement time for CLV calculation
+    # Closing line odds — captured in the last 90 min before kickoff by the
+    # closing-line job (overwritten on each pass, so the last pre-kickoff price wins)
     closing_home_odds = Column(Float, nullable=True)
     closing_draw_odds = Column(Float, nullable=True)
     closing_away_odds = Column(Float, nullable=True)
-    # CLV = (entry_odds / closing_odds - 1) * 100 — stored at settlement
+    closing_captured_at = Column(DateTime, nullable=True)   # when the closing price was fetched
+    # CLV = entry_odds x de-vigged closing prob - 1, in % (see utils.betting.clv_pct).
+    # NULL means "not measured" (no fresh closing price) — never 0 by default.
     clv_pct           = Column(Float, nullable=True)
 
     created_at       = Column(DateTime, server_default=func.now())

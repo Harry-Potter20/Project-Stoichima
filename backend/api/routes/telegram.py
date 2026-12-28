@@ -214,6 +214,34 @@ def _cmd_today() -> str:
         return f"Error: {exc}"
 
 
+def _cmd_feasibility(n: int = 12, mode: str = "dc") -> str:
+    """Banker accumulator — the N most-probable selections combined, with feasibility."""
+    try:
+        from app.database import SessionLocal
+        from api.routes.feasibility import compute_feasibility
+        with SessionLocal() as db:
+            res = compute_feasibility(db, n=n, mode=mode)
+        legs = res.get("legs") or []
+        if not legs:
+            return "🎲 *Feasibility Bet*\n\n" + (res.get("note") or "No selections available.")
+        f = res["feasibility"]
+        band = {"strong": "🟢 Strong", "moderate": "🟡 Moderate", "longshot": "🔴 Longshot"}.get(f["band"], f["band"])
+        lines = [
+            f"🎲 *Feasibility Bet* — {len(legs)} legs ({mode})",
+            f"Combined probability: *{f['combined_prob_pct']:.1f}%*  ·  fair odds *{f['combined_fair_odds']}*",
+            f"Avg leg: {f['avg_leg_prob_pct']}%  ·  {band}\n",
+        ]
+        for i, leg in enumerate(legs, 1):
+            lines.append(
+                f"{i}. [{leg['competition']}] {leg['match']}\n"
+                f"   → *{leg['selection']}*  {leg['prob_pct']}%  (@{leg['fair_odds']})"
+            )
+        lines.append(f"\n_All {len(legs)} must land. Combined odds ≈ {f['combined_fair_odds']}._")
+        return "\n".join(lines)
+    except Exception as exc:
+        return f"Error: {exc}"
+
+
 def _cmd_best(n: int = 5) -> str:
     """Top N highest-edge open value bets — like /slip but with more detail."""
     try:
@@ -631,6 +659,7 @@ HELP_TEXT = (
     "/match home away — lookup a specific fixture (substring OK)\n\n"
     "*Betting*\n"
     "/best [n] — top N value bets (default 5)\n"
+    "/feasibility [n] [dc|1x2|safe] — banker accumulator of the most-probable picks\n"
     "/slip — open value bets (edge ≥ 3%)\n"
     "/bankroll — P&L, ROI, win rate\n\n"
     "*Model Health*\n"
@@ -649,6 +678,7 @@ BOT_COMMANDS = [
     {"command": "props",       "description": "Top scorer props: /props brazil morocco"},
     {"command": "results",     "description": "Recent resolved predictions vs actuals"},
     {"command": "best",        "description": "Top N value bets (default 5)"},
+    {"command": "feasibility", "description": "Banker accumulator of the most-probable picks (e.g. /feasibility 15)"},
     {"command": "slip",        "description": "Open value bets (edge ≥ 3%)"},
     {"command": "bankroll",    "description": "P&L, ROI, win rate"},
     {"command": "accuracy",    "description": "Prediction accuracy + Brier score"},
@@ -791,6 +821,13 @@ async def telegram_webhook(request: Request):
             except ValueError:
                 n = 5
             reply = _cmd_best(min(max(n, 1), 10))
+        elif cmd == "/feasibility" or cmd == "/banker":
+            try:
+                n = int(parts[1]) if len(parts) > 1 else 12
+            except ValueError:
+                n = 12
+            fmode = parts[2] if len(parts) > 2 and parts[2] in ("dc", "1x2", "safe") else "dc"
+            reply = _cmd_feasibility(min(max(n, 2), 20), fmode)
         elif cmd == "/accuracy":
             comp = parts[1] if len(parts) > 1 else None
             reply = _cmd_accuracy(comp)

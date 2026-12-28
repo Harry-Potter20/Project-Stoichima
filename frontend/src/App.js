@@ -12,6 +12,7 @@ import BasketballView from './components/BasketballView';
 import BetBuilder from './components/BetBuilder';
 import KellyCalculator from './components/KellyCalculator';
 import ScoringPanel from './components/ScoringPanel';
+import FeasibilityBet from './components/FeasibilityBet';
 import { BetSlipProvider } from './context/BetSlipContext';
 
 const TOP_LEAGUES = [
@@ -54,6 +55,7 @@ const TABS = [
 
 const EDGE_TABS = [
   { id: 'bot',      label: '🤖 Betting Bot' },
+  { id: 'feasibility', label: '🎲 Feasibility Bet' },
   { id: 'scoring',  label: '📈 Model vs Market' },
   { id: 'clv',      label: 'Closing Line Value' },
   { id: 'bankroll', label: 'Bankroll Simulator' },
@@ -208,6 +210,7 @@ function App() {
           </div>
           <main className="max-w-6xl mx-auto px-6 py-8">
             {edgeTab === 'bot'      && <BettingBot />}
+            {edgeTab === 'feasibility' && <FeasibilityBet />}
             {edgeTab === 'scoring'  && <ScoringPanel />}
             {edgeTab === 'clv'      && <CLVChart />}
             {edgeTab === 'bankroll' && <BankrollChart />}

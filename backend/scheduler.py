@@ -118,7 +118,7 @@ def _resolve_predictions():
     try:
         from app.database import SessionLocal
         from app.models import Prediction, BetLog, Match, OddsSnapshot
-        from datetime import datetime
+        from datetime import datetime, timedelta
 
         with SessionLocal() as db:
             # ── Batch-fetch finished matches once ────────────────────────────
@@ -174,18 +174,28 @@ def _resolve_predictions():
                 )
                 bet.resolved_at = datetime.utcnow()
 
-                # Attach closing odds and compute CLV at settlement time
-                if snap_map:
+                # Closing line: the pre-kickoff capture job owns it. Only fall back to
+                # the odds snapshot when nothing was captured AND the snapshot is a real
+                # closing price (fetched after the bet, within 3 h before kickoff).
+                # Otherwise leave clv_pct NULL = not measured. (Before this fix the
+                # snapshot was copied unconditionally, so a stale snapshot -- the same
+                # one the bet was priced from -- gave CLV exactly 0 on every bet.)
+                if bet.closing_captured_at is None and snap_map:
                     try:
+                        from utils.betting import clv_pct as _clv
                         snap = snap_map.get((_norm(bet.home_team), _norm(bet.away_team)))
-                        if snap:
+                        fresh = (
+                            snap is not None and snap.fetched_at is not None
+                            and bet.created_at is not None and snap.fetched_at > bet.created_at
+                            and timedelta(0) <= (bet.match_date - snap.fetched_at) <= timedelta(hours=3)
+                        )
+                        if fresh:
                             bet.closing_home_odds = snap.home_odds
                             bet.closing_draw_odds = snap.draw_odds
                             bet.closing_away_odds = snap.away_odds
-                            closing_map = {"H": snap.home_odds, "D": snap.draw_odds, "A": snap.away_odds}
-                            closing = closing_map.get(bet.bet_on)
-                            if closing and closing > 1 and bet.decimal_odds:
-                                bet.clv_pct = round((bet.decimal_odds / closing - 1) * 100, 2)
+                            bet.closing_captured_at = snap.fetched_at
+                            bet.clv_pct = _clv(bet.decimal_odds, bet.bet_on,
+                                               snap.home_odds, snap.draw_odds, snap.away_odds)
                     except Exception:
                         pass
 
@@ -218,10 +228,9 @@ def _resolve_predictions():
                     continue
                 closing_map = {"H": bet.closing_home_odds, "D": bet.closing_draw_odds, "A": bet.closing_away_odds}
                 closing_odds = closing_map.get(bet.bet_on)
-                if not closing_odds or closing_odds <= 1 or not bet.decimal_odds:
+                clv_pct = bet.clv_pct   # set by the closing-line capture; None = not measured
+                if clv_pct is None or not closing_odds:
                     continue
-                # CLV = (model_odds / closing_odds - 1) * 100
-                clv_pct = round((bet.decimal_odds / closing_odds - 1) * 100, 2)
                 if clv_pct >= clv_threshold:
                     _send_telegram(
                         f"📈 *CLV Alert — Beat the Close!*\n"
@@ -329,12 +338,28 @@ def _push_lineup_alert(db, match, recent_lineups):
 
 
 def _fetch_closing_odds():
-    """Capture closing odds for any match kicking off in the next 90 minutes."""
+    """
+    Capture closing odds for open bets kicking off in the next 90 minutes.
+    Only competitions that actually have such a bet are queried, so running every
+    30 min round the clock costs Odds API requests only on matchdays with bets
+    (World Cup / MLS kickoffs fall between 00:00 and 05:00 UTC, which the old
+    10:00-23:30 schedule never covered).
+    """
     log.info("Scheduler: capturing closing odds…")
     try:
+        from datetime import datetime, timedelta
+        from app.database import SessionLocal
+        from app.models import BetLog
         from data_collection.odds_client import fetch_closing_odds_for_upcoming, SPORT_KEY_MAP
+        now = datetime.utcnow()
+        with SessionLocal() as db:
+            comps = {c for (c,) in db.query(BetLog.competition).filter(
+                BetLog.actual_result.is_(None),
+                BetLog.match_date >= now - timedelta(minutes=5),
+                BetLog.match_date <= now + timedelta(minutes=95),
+            ).distinct().all()}
         total = 0
-        for comp in list(SPORT_KEY_MAP.keys()):
+        for comp in [c for c in SPORT_KEY_MAP if c in comps]:
             try:
                 n = fetch_closing_odds_for_upcoming(comp, within_minutes=90)
                 if n:
@@ -909,6 +934,47 @@ def _format_full_markets(p: dict) -> str:
     return "\n".join(lines)
 
 
+def _refresh_squads_and_repool():
+    """
+    Daily, right after the API-Football quota resets (00:30 UTC) and BEFORE the
+    live-match poller burns through the day's requests: pull current WC squads,
+    re-pool club strength into international ratings, refit the Elo-seeded DC, and
+    reload it into the live predictor. Fills in rating coverage automatically so
+    favourites-vs-minnows stay sharp without manual reruns.
+    """
+    try:
+        from app.config import get_settings
+        s = get_settings()
+        if not s.api_football_key:
+            log.info("Scheduler: squad refresh skipped — no API_FOOTBALL_KEY")
+            return {"status": "skipped_no_key"}
+
+        from data_collection.squad_fetcher import run as fetch_squads, WC_2026_TEAMS_DEFAULT
+        from data_collection import player_pool_elo
+        import retrain_intl_dc
+
+        fetched = fetch_squads(WC_2026_TEAMS_DEFAULT)
+        new_players = sum(v for v in fetched.values() if v)
+
+        pooled = player_pool_elo.run()
+        teams = retrain_intl_dc.refit_and_save()
+
+        # Hot-reload just the DC artifacts into the running predictor (a full
+        # load() would re-init the BiLSTM and crash on torch thread config) and
+        # bust the prediction cache so the next request uses fresh ratings.
+        from prediction.predictor import get_predictor
+        get_predictor().reload_distribution_models()
+        import prediction.cache as pred_cache
+        pred_cache.invalidate()
+
+        log.info("Scheduler: squad refresh done — %d new players, %d nations pooled, "
+                 "DC refit on %d teams", new_players, pooled, teams)
+        return {"new_players": new_players, "nations_pooled": pooled, "dc_teams": teams}
+    except Exception as e:
+        log.error("Scheduler: squad refresh failed: %s", e)
+        return {"status": "error", "detail": str(e)}
+
+
 def _send_daily_market_digest(hours: int = 24):
     """
     Morning Telegram digest of today's fixtures with FULL prediction markets
@@ -1202,10 +1268,11 @@ def create_scheduler() -> AsyncIOScheduler:
         misfire_grace_time=3600,
     )
 
-    # Fetch closing odds for matches kicking off within 90 min (every 30 min, matchday hours)
+    # Fetch closing odds for open bets kicking off within 90 min — every 30 min,
+    # round the clock (gated inside the job, so idle passes cost no API calls)
     scheduler.add_job(
         _fetch_closing_odds,
-        trigger=CronTrigger(hour="10-23", minute="0,30"),
+        trigger=CronTrigger(minute="0,30"),
         id="fetch_closing_odds",
         name="Closing line capture",
         replace_existing=True,
@@ -1320,6 +1387,17 @@ def create_scheduler() -> AsyncIOScheduler:
         trigger=CronTrigger(hour=8, minute=15),
         id="daily_market_digest",
         name="Daily full-market Telegram digest",
+        replace_existing=True,
+        misfire_grace_time=3600,
+    )
+
+    # Daily squad refresh + rating re-pool — runs at 00:30 UTC, just after the
+    # API-Football quota resets and before the live poller spends it.
+    scheduler.add_job(
+        _refresh_squads_and_repool,
+        trigger=CronTrigger(hour=0, minute=30),
+        id="squad_refresh_repool",
+        name="Daily squad fetch + rating re-pool + DC refit",
         replace_existing=True,
         misfire_grace_time=3600,
     )

@@ -76,6 +76,7 @@ class Settings(BaseSettings):
     daily_loss_limit_pct: float = 10.0 # stop logging new bets if today's P&L < -this % of bankroll
     bankroll_size: float = 1000.0      # actual bankroll in base currency (for real stake calculations)
     clv_alert_threshold: float = 5.0   # alert when beating closing line by >= this % (CLV signal)
+    max_odds_age_hours: float = 6.0    # never auto-log a bet priced from an odds snapshot older than this
     model_version: str = "1.0.0"       # bumped each retrain cycle; tagged on every Prediction row
 
     # Webhook — POST to this URL when edge >= min_edge (Discord/Slack/n8n compatible)
